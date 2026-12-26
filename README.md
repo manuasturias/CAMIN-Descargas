@@ -7,9 +7,11 @@ Acompaña a Pilo, Mariño, Miguel, Jose y Vítor en su viaje a Cuadonga. Explora
 
 ## Descargar RC 1.0
 
-- **[Windows 64 bits (EXE)](https://github.com/manuasturias/CAMIN-Descargas/releases/download/v1.0-rc/Camin-Windows-RC-1.0.exe)**: abre el ejecutable. Requiere Microsoft Edge WebView2 Runtime. F11 alterna la pantalla completa.
-- **[Mac (DMG)](https://github.com/manuasturias/CAMIN-Descargas/releases/download/v1.0-rc/Camin-Juego-Mac-RC-1.0.dmg)**: compatible con Intel y Apple Silicon, macOS 12 o posterior. Arrastra Camín Juego a Aplicaciones. La aplicación no está notarizada por Apple.
-- **[Mac y Windows (ZIP)](https://github.com/manuasturias/CAMIN-Descargas/releases/download/v1.0-rc/CAMIN-RC-1.0.zip)**: alternativa sin instalación.
+Revisión del 26 de diciembre de 2026: corrección del epílogo.
+
+- **[Windows 64 bits (EXE)](https://github.com/manuasturias/CAMIN-Descargas/releases/download/v1.0-rc-fix1/Camin-Windows-RC-1.0.exe)**: abre el ejecutable. Requiere Microsoft Edge WebView2 Runtime. F11 alterna la pantalla completa.
+- **[Mac (DMG)](https://github.com/manuasturias/CAMIN-Descargas/releases/download/v1.0-rc-fix1/Camin-Juego-Mac-RC-1.0.dmg)**: compatible con Intel y Apple Silicon, macOS 12 o posterior. Arrastra Camín Juego a Aplicaciones. La aplicación no está notarizada por Apple.
+- **[Mac y Windows (ZIP)](https://github.com/manuasturias/CAMIN-Descargas/releases/download/v1.0-rc-fix1/CAMIN-RC-1.0.zip)**: alternativa sin instalación.
 
 Para jugar con el ZIP, descomprime el archivo completo, abre la carpeta **CAMIN** y haz doble clic en **index.html**. Conserva todos los archivos de la carpeta juntos. Las descargas permiten jugar sin conexión; los enlaces externos necesitan internet.
 
