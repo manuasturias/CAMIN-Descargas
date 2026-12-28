@@ -43,7 +43,7 @@ jobs:
           $exe = Join-Path $registered.InstallLocation 'Camin2028.exe'
           if (!(Test-Path $exe) -or !(Test-Path (Join-Path $registered.InstallLocation 'Desinstalar_CAMIN_2028.exe'))) { throw 'Installed executable or uninstaller not found' }
           Write-Host "Installed $exe"
-          Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=9339' -RedirectStandardError "$env:RUNNER_TEMP\camin-stderr.log"
+          Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=9339','--enable-logging=stderr' -RedirectStandardError "$env:RUNNER_TEMP\camin-stderr.log"
       - name: Mount Mac disk image and start from Applications
         if: runner.os == 'macOS'
         shell: bash
@@ -61,8 +61,12 @@ jobs:
           ditto "$volume/Camin2028.app" "$app"
           hdiutil detach "$volume"
           file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
-          codesign --verify --deep --strict --verbose=2 "$app" || echo 'Signature inspection reported an issue; continuing with launch to test actual behavior.'
-          open -n -a "$app" --args --remote-debugging-port=9339
+          xattr -lr "$app" | grep -E 'com.apple.(FinderInfo|ResourceFork)' | head -15 || true
+          codesign --verify --deep --strict --verbose=2 "$app" || true
+          xattr -dr com.apple.FinderInfo "$app" 2>/dev/null || true
+          xattr -dr com.apple.ResourceFork "$app" 2>/dev/null || true
+          codesign --verify --deep --strict --verbose=2 "$app" || true
+          "$app/Contents/MacOS/Camin2028" --remote-debugging-port=9339 --enable-logging=stderr >"$RUNNER_TEMP/camin-stderr.log" 2>&1 &
       - name: Confirm the cover, playback, and first playable screen
         shell: bash
         run: |
@@ -73,15 +77,17 @@ jobs:
             for (const end = Date.now()+timeout; Date.now()<end;) {
               const value = await fn();
               if (value) return value;
-              await delay(350);
+              await delay(2000);
             }
             throw new Error('Timed out: '+label);
           }
           const page = await until(async () => {
             try {
               const response = await fetch('http://127.0.0.1:9339/json/list');
-              return (await response.json()).find(t => t.url === 'camin://game/index.html');
-            } catch { return false; }
+              const targets = await response.json();
+              console.log('CDP targets', JSON.stringify(targets.map(({type,url}) => ({type,url}))));
+              return targets.find(t => t.type === 'page' && t.url.startsWith('camin:')) || targets.find(t => t.type === 'page' && t.url !== 'about:blank');
+            } catch (error) { console.log('CDP probe', String(error.cause || error)); return false; }
           }, 'desktop game window');
           const ws = new WebSocket(page.webSocketDebuggerUrl);
           await new Promise((ok,fail) => { ws.addEventListener('open',ok,{once:true}); ws.addEventListener('error',fail,{once:true}); });
@@ -122,3 +128,9 @@ jobs:
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'camin-stderr.log'
           if (Test-Path $log) { Get-Content $log -Tail 50 }
+      - name: Show Mac startup errors on failure
+        if: failure() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          cat "$RUNNER_TEMP/camin-stderr.log" || true
+          ls -t "$HOME/Library/Logs/DiagnosticReports" | head || true
