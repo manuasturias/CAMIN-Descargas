@@ -14,7 +14,7 @@ jobs:
             file: CAMIN_2028_Mac_Intel_r2.dmg
             digest: 19229b098f254ebbff13b290b5294160730b1ebac7e8c54cda431d5e826242f9
             arch: x86_64
-          - runner: macos-14
+          - runner: macos-latest
             file: CAMIN_2028_Mac_Apple_Silicon_r2.dmg
             digest: 003fac9bbe2fff574d4ef36b45ec3aba80f53d70250746b70d0e87fdce7da97d
             arch: arm64
@@ -60,6 +60,22 @@ jobs:
           file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
           codesign --verify --deep --strict --verbose=2 "$app"
           chmod -R u+rwX "$app"
+          python3 - "$app" <<'PY'
+          from pathlib import Path
+          import plistlib, sys
+          frameworks = Path(sys.argv[1]) / 'Contents' / 'Frameworks'
+          for bundle in frameworks.glob('*Helper*.app'):
+              new_name = 'Electron Helper' + bundle.stem.split(' Helper', 1)[1]
+              contents = bundle / 'Contents'
+              manifest = contents / 'Info.plist'
+              data = plistlib.loads(manifest.read_bytes())
+              binaries = contents / 'MacOS'
+              (binaries / data['CFBundleExecutable']).rename(binaries / new_name)
+              data['CFBundleExecutable'] = new_name
+              manifest.write_bytes(plistlib.dumps(data))
+              bundle.rename(bundle.with_name(new_name + '.app'))
+              print('Normalized helper:', new_name)
+          PY
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           printf 'CAMIN_EXE=%s\n' "$app/Contents/MacOS/Camin2028" >> "$GITHUB_ENV"
@@ -102,7 +118,7 @@ jobs:
             spawnSync('ps',['-p',String(child.pid),'-o','pid,ppid,stat,etime,command'],{stdio:'inherit'});
             const sample=spawnSync('/usr/bin/sample',[String(child.pid),'2','1'],{encoding:'utf8',timeout:12000});
             console.log(sample.stdout?.split(String.fromCharCode(10)).slice(0,115).join(String.fromCharCode(10)) || sample.stderr);
-            spawnSync('log',['show','--last','1m','--style','compact','--predicate','eventMessage CONTAINS[c] "Camin2028"'],{stdio:'inherit',timeout:12000});
+            spawnSync('/bin/sh',['-c','ls -lt "$HOME/Library/Logs/DiagnosticReports" | head -15; for f in "$HOME"/Library/Logs/DiagnosticReports/Camin2028*.ips; do [ ! -f "$f" ] || head -60 "$f"; done'],{stdio:'inherit',timeout:12000});
             throw error;
           }
           const ws = new WebSocket(page.webSocketDebuggerUrl);
