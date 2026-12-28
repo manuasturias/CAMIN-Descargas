@@ -14,6 +14,10 @@ jobs:
             file: CAMIN_2028_Mac_Intel_r2.dmg
             digest: 19229b098f254ebbff13b290b5294160730b1ebac7e8c54cda431d5e826242f9
             arch: x86_64
+          - runner: macos-latest
+            file: CAMIN_2028_Mac_Apple_Silicon_r2.dmg
+            digest: 003fac9bbe2fff574d4ef36b45ec3aba80f53d70250746b70d0e87fdce7da97d
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     env:
       DOWNLOAD: ${{ matrix.file }}
@@ -61,11 +65,11 @@ jobs:
         run: |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
-          import {spawn} from 'node:child_process';
+          import {spawn,spawnSync} from 'node:child_process';
           import {readFile,mkdtemp} from 'node:fs/promises';
           import {join} from 'node:path';
           const profile=await mkdtemp(join(process.env.RUNNER_TEMP,'camin-profile-'));
-          const child=spawn(process.env.CAMIN_EXE,['--remote-debugging-port=0','--user-data-dir='+profile,'--enable-logging=stderr'],{stdio:['ignore','inherit','inherit']});
+          const child=spawn(process.env.CAMIN_EXE,['--remote-debugging-port=9339','--user-data-dir='+profile,'--enable-logging=stderr'],{stdio:['ignore','inherit','inherit']});
           child.on('error',error=>console.error('Launch failure',error));
           process.on('exit',()=>child.kill());
           import {setTimeout as delay} from 'node:timers/promises';
@@ -77,19 +81,25 @@ jobs:
             }
             throw new Error('Timed out: '+label);
           }
-          const port=await until(async()=>{
-            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
-            try {return (await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split(String.fromCharCode(10))[0].trim();} catch{return false;}
-          },'desktop debugging port');
-          const page = await until(async () => {
-            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
-            try {
-              const response = await fetch('http://127.0.0.1:'+port+'/json/list');
-              const targets=await response.json();
-              console.log('Page targets',targets.map(t=>t.url));
-              return targets.find(t => t.type === 'page' && t.url.startsWith('camin:'));
-            } catch(error) { console.log(String(error.cause || error)); return false; }
-          }, 'desktop game window');
+          const port=9339;
+          let page;
+          try {
+            page=await until(async()=>{
+              if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
+              try {
+                const response=await fetch('http://127.0.0.1:'+port+'/json/list');
+                const targets=await response.json();
+                console.log('Page targets',targets.map(t=>t.url));
+                return targets.find(t=>t.type==='page' && t.url.startsWith('camin:'));
+              } catch(error) { console.log(String(error.cause || error)); return false; }
+            },'desktop game window',22000);
+          } catch(error) {
+            console.log('Desktop pid',child.pid,'exit',child.exitCode);
+            spawnSync('ps',['-p',String(child.pid),'-o','pid,ppid,stat,etime,command'],{stdio:'inherit'});
+            const sample=spawnSync('/usr/bin/sample',[String(child.pid),'2','1'],{encoding:'utf8',timeout:12000});
+            console.log(sample.stdout?.split(String.fromCharCode(10)).slice(0,115).join(String.fromCharCode(10)) || sample.stderr);
+            throw error;
+          }
           const ws = new WebSocket(page.webSocketDebuggerUrl);
           await new Promise((ok,fail) => { ws.addEventListener('open',ok,{once:true}); ws.addEventListener('error',fail,{once:true}); });
           let id = 0;
