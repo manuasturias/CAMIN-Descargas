@@ -59,6 +59,8 @@ jobs:
           hdiutil detach "$volume"
           file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
           codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
           printf 'CAMIN_EXE=%s\n' "$app/Contents/MacOS/Camin2028" >> "$GITHUB_ENV"
       - name: Confirm the cover, playback, and first playable screen
         shell: bash
@@ -71,6 +73,7 @@ jobs:
           const profile=await mkdtemp(join(process.env.RUNNER_TEMP,'camin-profile-'));
           const child=spawn(process.env.CAMIN_EXE,['--remote-debugging-port=9339','--user-data-dir='+profile,'--enable-logging=stderr'],{stdio:['ignore','inherit','inherit']});
           child.on('error',error=>console.error('Launch failure',error));
+          child.on('exit',(code,signal)=>console.error('Desktop process exit',code,signal));
           process.on('exit',()=>child.kill());
           import {setTimeout as delay} from 'node:timers/promises';
           async function until(fn, label, timeout=45000) {
@@ -85,7 +88,7 @@ jobs:
           let page;
           try {
             page=await until(async()=>{
-              if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
+              if(child.exitCode!==null || child.signalCode!==null) throw new Error('Desktop exit '+child.exitCode+' '+child.signalCode);
               try {
                 const response=await fetch('http://127.0.0.1:'+port+'/json/list');
                 const targets=await response.json();
@@ -98,6 +101,7 @@ jobs:
             spawnSync('ps',['-p',String(child.pid),'-o','pid,ppid,stat,etime,command'],{stdio:'inherit'});
             const sample=spawnSync('/usr/bin/sample',[String(child.pid),'2','1'],{encoding:'utf8',timeout:12000});
             console.log(sample.stdout?.split(String.fromCharCode(10)).slice(0,115).join(String.fromCharCode(10)) || sample.stderr);
+            spawnSync('log',['show','--last','1m','--style','compact','--predicate','eventMessage CONTAINS[c] "Camin2028"'],{stdio:'inherit',timeout:12000});
             throw error;
           }
           const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -139,3 +143,19 @@ jobs:
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'camin-stderr.log'
           if (Test-Path $log) { Get-Content $log -Tail 50 }
+      - name: Create the validated Mac disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/camin-pack" "$RUNNER_TEMP/camin-output"
+          ditto "$HOME/Applications/Camin2028.app" "$RUNNER_TEMP/camin-pack/Camin2028.app"
+          ln -s /Applications "$RUNNER_TEMP/camin-pack/Applications"
+          hdiutil create -fs HFS+ -volname 'CAMIN 2028' -srcfolder "$RUNNER_TEMP/camin-pack" -format UDZO "$RUNNER_TEMP/camin-output/${DOWNLOAD%_r2.dmg}_r3.dmg"
+      - name: Save tested Mac image
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-dmg-${{ matrix.arch }}
+          path: ${{ runner.temp }}/camin-output/*.dmg
+          if-no-files-found: error
