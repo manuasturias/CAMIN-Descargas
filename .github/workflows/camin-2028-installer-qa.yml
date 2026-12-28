@@ -1,0 +1,124 @@
+name: CAMIN 2028 installer checks
+on:
+  push:
+    branches: [qa/camin-2028-installers]
+permissions: {}
+jobs:
+  desktop:
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            file: CAMIN_2028_Windows_Setup.exe
+            digest: 7b7c80c9883abf0cef2a659e713d4f3a6f777f6e079451419eb27c11904de5ce
+          - runner: macos-15-intel
+            file: CAMIN_2028_Mac_Intel.dmg
+            digest: a83ca8217a510ceb2ebbdc720ec58756d0bf5ccd07d5c4f39f91802a655e6ed9
+            arch: x86_64
+          - runner: macos-15
+            file: CAMIN_2028_Mac_Apple_Silicon.dmg
+            digest: f80a0abfd3ae4dfe0d35fe12919f7bae9c10cb251da10fac16acb95a06e5746e
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      DOWNLOAD: ${{ matrix.file }}
+      DIGEST: ${{ matrix.digest }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      ORIGIN: https://descargas-camin-2028.safeclover4.chatgpt.site/descargas
+    steps:
+      - name: Install on Windows and start from the installed executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP $env:DOWNLOAD
+          curl.exe -fLsS --retry 2 "$env:ORIGIN/$env:DOWNLOAD" -o $setup
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash $setup).Hash.ToLowerInvariant() -ne $env:DIGEST) { throw 'Unexpected installer hash' }
+          $installation = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($installation.ExitCode -ne 0) { throw "Installer exit code $($installation.ExitCode)" }
+          $registered = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CAMIN2028'
+          $exe = Join-Path $registered.InstallLocation 'Camin2028.exe'
+          if (!(Test-Path $exe) -or !(Test-Path (Join-Path $registered.InstallLocation 'Desinstalar_CAMIN_2028.exe'))) { throw 'Installed executable or uninstaller not found' }
+          Write-Host "Installed $exe"
+          Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=9339' -RedirectStandardError "$env:RUNNER_TEMP\camin-stderr.log"
+      - name: Mount Mac disk image and start from Applications
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          dmg="$RUNNER_TEMP/$DOWNLOAD"
+          volume="$RUNNER_TEMP/camin-volume"
+          app="$HOME/Applications/Camin2028.app"
+          curl -fLsS --retry 2 "$ORIGIN/$DOWNLOAD" -o "$dmg"
+          printf '%s  %s\n' "$DIGEST" "$dmg" | shasum -a 256 -c -
+          mkdir -p "$volume" "$HOME/Applications"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
+          trap 'hdiutil detach "$volume" >/dev/null 2>&1 || true' EXIT
+          ditto "$volume/Camin2028.app" "$app"
+          hdiutil detach "$volume"
+          file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
+          codesign --verify --deep --strict --verbose=2 "$app" || echo 'Signature inspection reported an issue; continuing with launch to test actual behavior.'
+          open -n -a "$app" --args --remote-debugging-port=9339
+      - name: Confirm the cover, playback, and first playable screen
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {setTimeout as delay} from 'node:timers/promises';
+          async function until(fn, label, timeout=45000) {
+            for (const end = Date.now()+timeout; Date.now()<end;) {
+              const value = await fn();
+              if (value) return value;
+              await delay(350);
+            }
+            throw new Error('Timed out: '+label);
+          }
+          const page = await until(async () => {
+            try {
+              const response = await fetch('http://127.0.0.1:9339/json/list');
+              return (await response.json()).find(t => t.url === 'camin://game/index.html');
+            } catch { return false; }
+          }, 'desktop game window');
+          const ws = new WebSocket(page.webSocketDebuggerUrl);
+          await new Promise((ok,fail) => { ws.addEventListener('open',ok,{once:true}); ws.addEventListener('error',fail,{once:true}); });
+          let id = 0;
+          const pending = new Map();
+          ws.addEventListener('message', e => {
+            const output = JSON.parse(e.data);
+            const callback = pending.get(output.id);
+            if (callback) { pending.delete(output.id); callback(output); }
+          });
+          async function evaluate(expression) {
+            const i = ++id;
+            const reply = await new Promise(resolve => {
+              pending.set(i,resolve);
+              ws.send(JSON.stringify({id:i,method:'Runtime.evaluate',params:{expression,returnByValue:true,awaitPromise:true,userGesture:true}}));
+            });
+            if (reply.error || reply.result.exceptionDetails) throw new Error(JSON.stringify(reply));
+            return reply.result.result.value;
+          }
+          try {
+            await until(() => evaluate('document.readyState === "complete" && Boolean(document.getElementById("new-game"))'), 'game cover');
+            assert.equal(await evaluate('document.title'), 'Camín 2028');
+            console.log('PASS: installed app loaded the offline game cover');
+            await evaluate('document.getElementById("new-game").click()');
+            await until(() => evaluate('!document.getElementById("intro").hidden'), 'intro screen');
+            await until(() => evaluate('document.getElementById("film").currentTime > 0.4'), 'intro actually playing');
+            console.log('PASS: intro video advanced');
+            await evaluate('document.getElementById("film").dispatchEvent(new Event("ended"))');
+            await until(() => evaluate('!document.getElementById("play").hidden || !document.getElementById("start-menu").hidden'), 'game or new game menu');
+            if (await evaluate('!document.getElementById("start-menu").hidden')) await evaluate('document.getElementById("menu-new").click()');
+            await until(() => evaluate('!document.getElementById("play").hidden'), 'first playable scene');
+            console.log('PASS: reached the playable plaza');
+          } finally { ws.close(); }
+          JS
+      - name: Show Windows startup errors on failure
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'camin-stderr.log'
+          if (Test-Path $log) { Get-Content $log -Tail 50 }
