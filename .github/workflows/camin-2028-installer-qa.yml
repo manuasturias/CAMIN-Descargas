@@ -14,7 +14,7 @@ jobs:
             file: CAMIN_2028_Mac_Intel_r2.dmg
             digest: 19229b098f254ebbff13b290b5294160730b1ebac7e8c54cda431d5e826242f9
             arch: x86_64
-          - runner: macos-latest
+          - runner: macos-14
             file: CAMIN_2028_Mac_Apple_Silicon_r2.dmg
             digest: 003fac9bbe2fff574d4ef36b45ec3aba80f53d70250746b70d0e87fdce7da97d
             arch: arm64
@@ -59,6 +59,7 @@ jobs:
           hdiutil detach "$volume"
           file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
           codesign --verify --deep --strict --verbose=2 "$app"
+          chmod -R u+rwX "$app"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           printf 'CAMIN_EXE=%s\n' "$app/Contents/MacOS/Camin2028" >> "$GITHUB_ENV"
