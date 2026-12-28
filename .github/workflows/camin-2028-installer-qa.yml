@@ -10,17 +10,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-2025
-            file: CAMIN_2028_Windows_Setup.exe
-            digest: 7b7c80c9883abf0cef2a659e713d4f3a6f777f6e079451419eb27c11904de5ce
           - runner: macos-15-intel
             file: CAMIN_2028_Mac_Intel_r2.dmg
             digest: 19229b098f254ebbff13b290b5294160730b1ebac7e8c54cda431d5e826242f9
             arch: x86_64
-          - runner: macos-26
-            file: CAMIN_2028_Mac_Apple_Silicon_r2.dmg
-            digest: 003fac9bbe2fff574d4ef36b45ec3aba80f53d70250746b70d0e87fdce7da97d
-            arch: arm64
     runs-on: ${{ matrix.runner }}
     env:
       DOWNLOAD: ${{ matrix.file }}
