@@ -14,12 +14,12 @@ jobs:
             file: CAMIN_2028_Windows_Setup.exe
             digest: 7b7c80c9883abf0cef2a659e713d4f3a6f777f6e079451419eb27c11904de5ce
           - runner: macos-15-intel
-            file: CAMIN_2028_Mac_Intel.dmg
-            digest: a83ca8217a510ceb2ebbdc720ec58756d0bf5ccd07d5c4f39f91802a655e6ed9
+            file: CAMIN_2028_Mac_Intel_r2.dmg
+            digest: 19229b098f254ebbff13b290b5294160730b1ebac7e8c54cda431d5e826242f9
             arch: x86_64
-          - runner: macos-15
-            file: CAMIN_2028_Mac_Apple_Silicon.dmg
-            digest: f80a0abfd3ae4dfe0d35fe12919f7bae9c10cb251da10fac16acb95a06e5746e
+          - runner: macos-26
+            file: CAMIN_2028_Mac_Apple_Silicon_r2.dmg
+            digest: 003fac9bbe2fff574d4ef36b45ec3aba80f53d70250746b70d0e87fdce7da97d
             arch: arm64
     runs-on: ${{ matrix.runner }}
     env:
@@ -43,7 +43,7 @@ jobs:
           $exe = Join-Path $registered.InstallLocation 'Camin2028.exe'
           if (!(Test-Path $exe) -or !(Test-Path (Join-Path $registered.InstallLocation 'Desinstalar_CAMIN_2028.exe'))) { throw 'Installed executable or uninstaller not found' }
           Write-Host "Installed $exe"
-          Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=9339','--enable-logging=stderr' -RedirectStandardError "$env:RUNNER_TEMP\camin-stderr.log"
+          "CAMIN_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Mount Mac disk image and start from Applications
         if: runner.os == 'macOS'
         shell: bash
@@ -53,7 +53,7 @@ jobs:
           dmg="$RUNNER_TEMP/$DOWNLOAD"
           volume="$RUNNER_TEMP/camin-volume"
           app="$HOME/Applications/Camin2028.app"
-          curl -fLsS --retry 2 "$ORIGIN/$DOWNLOAD" -o "$dmg"
+          curl -fLsS --retry 10 --retry-all-errors --retry-delay 4 "$ORIGIN/$DOWNLOAD" -o "$dmg"
           printf '%s  %s\n' "$DIGEST" "$dmg" | shasum -a 256 -c -
           mkdir -p "$volume" "$HOME/Applications"
           hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
@@ -61,33 +61,41 @@ jobs:
           ditto "$volume/Camin2028.app" "$app"
           hdiutil detach "$volume"
           file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
-          xattr -lr "$app" | grep -E 'com.apple.(FinderInfo|ResourceFork)' | head -15 || true
-          codesign --verify --deep --strict --verbose=2 "$app" || true
-          xattr -dr com.apple.FinderInfo "$app" 2>/dev/null || true
-          xattr -dr com.apple.ResourceFork "$app" 2>/dev/null || true
-          codesign --verify --deep --strict --verbose=2 "$app" || true
-          "$app/Contents/MacOS/Camin2028" --remote-debugging-port=9339 --enable-logging=stderr >"$RUNNER_TEMP/camin-stderr.log" 2>&1 &
+          codesign --verify --deep --strict --verbose=2 "$app"
+          printf 'CAMIN_EXE=%s\n' "$app/Contents/MacOS/Camin2028" >> "$GITHUB_ENV"
       - name: Confirm the cover, playback, and first playable screen
         shell: bash
         run: |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
+          import {spawn} from 'node:child_process';
+          import {readFile,mkdtemp} from 'node:fs/promises';
+          import {join} from 'node:path';
+          const profile=await mkdtemp(join(process.env.RUNNER_TEMP,'camin-profile-'));
+          const child=spawn(process.env.CAMIN_EXE,['--remote-debugging-port=0','--user-data-dir='+profile,'--enable-logging=stderr'],{stdio:['ignore','inherit','inherit']});
+          child.on('error',error=>console.error('Launch failure',error));
+          process.on('exit',()=>child.kill());
           import {setTimeout as delay} from 'node:timers/promises';
           async function until(fn, label, timeout=45000) {
             for (const end = Date.now()+timeout; Date.now()<end;) {
               const value = await fn();
               if (value) return value;
-              await delay(2000);
+              await delay(350);
             }
             throw new Error('Timed out: '+label);
           }
+          const port=await until(async()=>{
+            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
+            try {return (await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split(String.fromCharCode(10))[0].trim();} catch{return false;}
+          },'desktop debugging port');
           const page = await until(async () => {
+            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
             try {
-              const response = await fetch('http://127.0.0.1:9339/json/list');
-              const targets = await response.json();
-              console.log('CDP targets', JSON.stringify(targets.map(({type,url}) => ({type,url}))));
-              return targets.find(t => t.type === 'page' && t.url.startsWith('camin:')) || targets.find(t => t.type === 'page' && t.url !== 'about:blank');
-            } catch (error) { console.log('CDP probe', String(error.cause || error)); return false; }
+              const response = await fetch('http://127.0.0.1:'+port+'/json/list');
+              const targets=await response.json();
+              console.log('Page targets',targets.map(t=>t.url));
+              return targets.find(t => t.type === 'page' && t.url.startsWith('camin:'));
+            } catch(error) { console.log(String(error.cause || error)); return false; }
           }, 'desktop game window');
           const ws = new WebSocket(page.webSocketDebuggerUrl);
           await new Promise((ok,fail) => { ws.addEventListener('open',ok,{once:true}); ws.addEventListener('error',fail,{once:true}); });
@@ -120,7 +128,7 @@ jobs:
             if (await evaluate('!document.getElementById("start-menu").hidden')) await evaluate('document.getElementById("menu-new").click()');
             await until(() => evaluate('!document.getElementById("play").hidden'), 'first playable scene');
             console.log('PASS: reached the playable plaza');
-          } finally { ws.close(); }
+          } finally { ws.close(); child.kill(); }
           JS
       - name: Show Windows startup errors on failure
         if: failure() && runner.os == 'Windows'
@@ -128,9 +136,3 @@ jobs:
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'camin-stderr.log'
           if (Test-Path $log) { Get-Content $log -Tail 50 }
-      - name: Show Mac startup errors on failure
-        if: failure() && runner.os == 'macOS'
-        shell: bash
-        run: |
-          cat "$RUNNER_TEMP/camin-stderr.log" || true
-          ls -t "$HOME/Library/Logs/DiagnosticReports" | head || true
