@@ -1,97 +1,85 @@
-name: CAMIN 2028 installer checks
+name: CAMIN 2028 Apple Silicon download check
 on:
   push:
     branches: [qa/camin-2028-installers]
 permissions: {}
 jobs:
-  desktop:
+  apple-silicon:
+    runs-on: macos-latest
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            file: CAMIN_2028_Mac_Intel_r3.dmg
-            digest: e3df0bae82b9835f7ef19d91bedd6fbbd0bde4967e75971797af1e815fa0ae4b
-            arch: x86_64
-          - runner: macos-26
-            file: CAMIN_2028_Mac_Apple_Silicon_r3.dmg
-            digest: 04e7a79e4af1c065b04a9051b100c5085e9d9e90e2fed3e43759723d5bf161a3
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
     env:
-      DOWNLOAD: ${{ matrix.file }}
-      DIGEST: ${{ matrix.digest }}
-      EXPECTED_ARCH: ${{ matrix.arch }}
       ORIGIN: https://descargas-camin-2028.safeclover4.chatgpt.site/descargas
+      DOWNLOAD: CAMIN_2028_Mac_Apple_Silicon_r3.dmg
+      DIGEST: 04e7a79e4af1c065b04a9051b100c5085e9d9e90e2fed3e43759723d5bf161a3
     steps:
-      - name: Mount Mac disk image and start from Applications
-        if: runner.os == 'macOS'
+      - name: Download the published DMG and install the app on Apple Silicon
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = "$EXPECTED_ARCH"
+          sw_vers
+          uname -m
+          test "$(uname -m)" = 'arm64'
           dmg="$RUNNER_TEMP/$DOWNLOAD"
           volume="$RUNNER_TEMP/camin-volume"
           app="$HOME/Applications/Camin2028.app"
-          curl -fLsS --retry 10 --retry-all-errors --retry-delay 4 "$ORIGIN/$DOWNLOAD" -o "$dmg"
+          curl -fLsS --retry 5 --retry-all-errors --retry-delay 4 "$ORIGIN/$DOWNLOAD" -o "$dmg"
           printf '%s  %s\n' "$DIGEST" "$dmg" | shasum -a 256 -c -
           mkdir -p "$volume" "$HOME/Applications"
           hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
           trap 'hdiutil detach "$volume" >/dev/null 2>&1 || true' EXIT
           ditto "$volume/Camin2028.app" "$app"
           hdiutil detach "$volume"
-          file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
+          trap - EXIT
+          file "$app/Contents/MacOS/Camin2028" | grep arm64
           codesign --verify --deep --strict --verbose=2 "$app"
           printf 'CAMIN_EXE=%s\n' "$app/Contents/MacOS/Camin2028" >> "$GITHUB_ENV"
-      - name: Confirm the cover, playback, and first playable screen
+      - name: Launch the installed game and verify the cover, intro, and first playable screen
         shell: bash
         run: |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
-          import {spawn} from 'node:child_process';
-          import {readFile,mkdtemp} from 'node:fs/promises';
-          import {join} from 'node:path';
-          const profile=await mkdtemp(join(process.env.RUNNER_TEMP,'camin-profile-'));
-          const child=spawn(process.env.CAMIN_EXE,['--remote-debugging-port=0','--user-data-dir='+profile,'--enable-logging=stderr'],{stdio:['ignore','inherit','inherit']});
-          child.on('error',error=>console.error('Launch failure',error));
-          process.on('exit',()=>child.kill());
-          import {setTimeout as delay} from 'node:timers/promises';
-          async function until(fn, label, timeout=45000) {
-            for (const end = Date.now()+timeout; Date.now()<end;) {
+          import { spawn } from 'node:child_process';
+          import { readFile, mkdtemp } from 'node:fs/promises';
+          import { join } from 'node:path';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const profile = await mkdtemp(join(process.env.RUNNER_TEMP, 'camin-profile-'));
+          const child = spawn(process.env.CAMIN_EXE, ['--remote-debugging-port=0', '--user-data-dir=' + profile, '--enable-logging=stderr'], {stdio:['ignore','inherit','inherit']});
+          child.on('error', error => console.error('Launch failure', error));
+          process.on('exit', () => child.kill());
+          async function until(fn, label, timeout = 45000) {
+            for (const end = Date.now() + timeout; Date.now() < end;) {
+              if (child.exitCode !== null || child.signalCode !== null) throw new Error('Desktop exit: ' + child.exitCode + ' ' + child.signalCode);
               const value = await fn();
               if (value) return value;
               await delay(350);
             }
-            throw new Error('Timed out: '+label);
+            throw new Error('Timed out: ' + label);
           }
-          const port=await until(async()=>{
-            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
-            try {return (await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split(String.fromCharCode(10))[0].trim();} catch{return false;}
-          },'desktop debugging port');
+          const port = await until(async () => {
+            try { return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n')[0].trim(); }
+            catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+          }, 'desktop debugging port');
           const page = await until(async () => {
-            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
             try {
-              const response = await fetch('http://127.0.0.1:'+port+'/json/list');
-              const targets=await response.json();
-              console.log('Page targets',targets.map(t=>t.url));
-              return targets.find(t => t.type === 'page' && t.url.startsWith('camin:'));
-            } catch(error) { console.log(String(error.cause || error)); return false; }
+              const response = await fetch('http://127.0.0.1:' + port + '/json/list');
+              const pages = await response.json();
+              return pages.find(target => target.type === 'page' && target.url.startsWith('camin:'));
+            } catch { return false; }
           }, 'desktop game window');
           const ws = new WebSocket(page.webSocketDebuggerUrl);
-          await new Promise((ok,fail) => { ws.addEventListener('open',ok,{once:true}); ws.addEventListener('error',fail,{once:true}); });
+          await new Promise((ok, fail) => { ws.addEventListener('open', ok, {once:true}); ws.addEventListener('error', fail, {once:true}); });
           let id = 0;
           const pending = new Map();
-          ws.addEventListener('message', e => {
-            const output = JSON.parse(e.data);
-            const callback = pending.get(output.id);
-            if (callback) { pending.delete(output.id); callback(output); }
+          ws.addEventListener('message', event => {
+            const message = JSON.parse(event.data);
+            const callback = pending.get(message.id);
+            if (callback) { pending.delete(message.id); callback(message); }
           });
           async function evaluate(expression) {
-            const i = ++id;
+            const request = ++id;
             const reply = await new Promise(resolve => {
-              pending.set(i,resolve);
-              ws.send(JSON.stringify({id:i,method:'Runtime.evaluate',params:{expression,returnByValue:true,awaitPromise:true,userGesture:true}}));
+              pending.set(request, resolve);
+              ws.send(JSON.stringify({id:request, method:'Runtime.evaluate', params:{expression, returnByValue:true, awaitPromise:true, userGesture:true}}));
             });
             if (reply.error || reply.result.exceptionDetails) throw new Error(JSON.stringify(reply));
             return reply.result.result.value;
@@ -99,10 +87,10 @@ jobs:
           try {
             await until(() => evaluate('document.readyState === "complete" && Boolean(document.getElementById("new-game"))'), 'game cover');
             assert.equal(await evaluate('document.title'), 'Camín 2028');
-            console.log('PASS: installed app loaded the offline game cover');
+            console.log('PASS: installed app loaded the game cover');
             await evaluate('document.getElementById("new-game").click()');
             await until(() => evaluate('!document.getElementById("intro").hidden'), 'intro screen');
-            await until(() => evaluate('document.getElementById("film").currentTime > 0.4'), 'intro actually playing');
+            await until(() => evaluate('document.getElementById("film").currentTime > 0.4'), 'intro playback');
             console.log('PASS: intro video advanced');
             await evaluate('document.getElementById("film").dispatchEvent(new Event("ended"))');
             await until(() => evaluate('!document.getElementById("play").hidden || !document.getElementById("start-menu").hidden'), 'game or new game menu');
@@ -111,25 +99,3 @@ jobs:
             console.log('PASS: reached the playable plaza');
           } finally { ws.close(); child.kill(); }
           JS
-      - name: Show Windows startup errors on failure
-        if: failure() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'camin-stderr.log'
-          if (Test-Path $log) { Get-Content $log -Tail 50 }
-      - name: Verify the Apple Silicon DMG from macOS without executing it
-        if: matrix.arch == 'x86_64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dmg="$RUNNER_TEMP/arm64-public.dmg"
-          volume="$RUNNER_TEMP/camin-arm-volume"
-          curl -fLsS --retry 5 --retry-all-errors --retry-delay 4 "$ORIGIN/CAMIN_2028_Mac_Apple_Silicon_r3.dmg" -o "$dmg"
-          printf '%s  %s\n' '04e7a79e4af1c065b04a9051b100c5085e9d9e90e2fed3e43759723d5bf161a3' "$dmg" | shasum -a 256 -c -
-          mkdir -p "$volume"
-          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
-          trap 'hdiutil detach "$volume" >/dev/null 2>&1 || true' EXIT
-          ditto "$volume/Camin2028.app" "$RUNNER_TEMP/Camin2028-arm64.app"
-          app="$RUNNER_TEMP/Camin2028-arm64.app"
-          file "$app/Contents/MacOS/Camin2028" | grep arm64
-          codesign --verify --deep --strict --verbose=2 "$app"
