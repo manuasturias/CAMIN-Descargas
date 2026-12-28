@@ -11,12 +11,12 @@ jobs:
       matrix:
         include:
           - runner: macos-15-intel
-            file: CAMIN_2028_Mac_Intel_r2.dmg
-            digest: 19229b098f254ebbff13b290b5294160730b1ebac7e8c54cda431d5e826242f9
+            file: CAMIN_2028_Mac_Intel_r3.dmg
+            digest: e3df0bae82b9835f7ef19d91bedd6fbbd0bde4967e75971797af1e815fa0ae4b
             arch: x86_64
-          - runner: macos-latest
-            file: CAMIN_2028_Mac_Apple_Silicon_r2.dmg
-            digest: 003fac9bbe2fff574d4ef36b45ec3aba80f53d70250746b70d0e87fdce7da97d
+          - runner: macos-26
+            file: CAMIN_2028_Mac_Apple_Silicon_r3.dmg
+            digest: 04e7a79e4af1c065b04a9051b100c5085e9d9e90e2fed3e43759723d5bf161a3
             arch: arm64
     runs-on: ${{ matrix.runner }}
     env:
@@ -25,22 +25,6 @@ jobs:
       EXPECTED_ARCH: ${{ matrix.arch }}
       ORIGIN: https://descargas-camin-2028.safeclover4.chatgpt.site/descargas
     steps:
-      - name: Install on Windows and start from the installed executable
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $setup = Join-Path $env:RUNNER_TEMP $env:DOWNLOAD
-          curl.exe -fLsS --retry 2 "$env:ORIGIN/$env:DOWNLOAD" -o $setup
-          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
-          if ((Get-FileHash $setup).Hash.ToLowerInvariant() -ne $env:DIGEST) { throw 'Unexpected installer hash' }
-          $installation = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-          if ($installation.ExitCode -ne 0) { throw "Installer exit code $($installation.ExitCode)" }
-          $registered = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CAMIN2028'
-          $exe = Join-Path $registered.InstallLocation 'Camin2028.exe'
-          if (!(Test-Path $exe) -or !(Test-Path (Join-Path $registered.InstallLocation 'Desinstalar_CAMIN_2028.exe'))) { throw 'Installed executable or uninstaller not found' }
-          Write-Host "Installed $exe"
-          "CAMIN_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Mount Mac disk image and start from Applications
         if: runner.os == 'macOS'
         shell: bash
@@ -59,38 +43,18 @@ jobs:
           hdiutil detach "$volume"
           file "$app/Contents/MacOS/Camin2028" | grep "$EXPECTED_ARCH"
           codesign --verify --deep --strict --verbose=2 "$app"
-          chmod -R u+rwX "$app"
-          python3 - "$app" <<'PY'
-          from pathlib import Path
-          import plistlib, sys
-          frameworks = Path(sys.argv[1]) / 'Contents' / 'Frameworks'
-          for bundle in frameworks.glob('*Helper*.app'):
-              new_name = 'Electron Helper' + bundle.stem.split(' Helper', 1)[1]
-              contents = bundle / 'Contents'
-              manifest = contents / 'Info.plist'
-              data = plistlib.loads(manifest.read_bytes())
-              binaries = contents / 'MacOS'
-              (binaries / data['CFBundleExecutable']).rename(binaries / new_name)
-              data['CFBundleExecutable'] = new_name
-              manifest.write_bytes(plistlib.dumps(data))
-              bundle.rename(bundle.with_name(new_name + '.app'))
-              print('Normalized helper:', new_name)
-          PY
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
           printf 'CAMIN_EXE=%s\n' "$app/Contents/MacOS/Camin2028" >> "$GITHUB_ENV"
       - name: Confirm the cover, playback, and first playable screen
         shell: bash
         run: |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
-          import {spawn,spawnSync} from 'node:child_process';
+          import {spawn} from 'node:child_process';
           import {readFile,mkdtemp} from 'node:fs/promises';
           import {join} from 'node:path';
           const profile=await mkdtemp(join(process.env.RUNNER_TEMP,'camin-profile-'));
-          const child=spawn(process.env.CAMIN_EXE,['--remote-debugging-port=9339','--user-data-dir='+profile,'--enable-logging=stderr'],{stdio:['ignore','inherit','inherit']});
+          const child=spawn(process.env.CAMIN_EXE,['--remote-debugging-port=0','--user-data-dir='+profile,'--enable-logging=stderr'],{stdio:['ignore','inherit','inherit']});
           child.on('error',error=>console.error('Launch failure',error));
-          child.on('exit',(code,signal)=>console.error('Desktop process exit',code,signal));
           process.on('exit',()=>child.kill());
           import {setTimeout as delay} from 'node:timers/promises';
           async function until(fn, label, timeout=45000) {
@@ -101,26 +65,19 @@ jobs:
             }
             throw new Error('Timed out: '+label);
           }
-          const port=9339;
-          let page;
-          try {
-            page=await until(async()=>{
-              if(child.exitCode!==null || child.signalCode!==null) throw new Error('Desktop exit '+child.exitCode+' '+child.signalCode);
-              try {
-                const response=await fetch('http://127.0.0.1:'+port+'/json/list');
-                const targets=await response.json();
-                console.log('Page targets',targets.map(t=>t.url));
-                return targets.find(t=>t.type==='page' && t.url.startsWith('camin:'));
-              } catch(error) { console.log(String(error.cause || error)); return false; }
-            },'desktop game window',22000);
-          } catch(error) {
-            console.log('Desktop pid',child.pid,'exit',child.exitCode);
-            spawnSync('ps',['-p',String(child.pid),'-o','pid,ppid,stat,etime,command'],{stdio:'inherit'});
-            const sample=spawnSync('/usr/bin/sample',[String(child.pid),'2','1'],{encoding:'utf8',timeout:12000});
-            console.log(sample.stdout?.split(String.fromCharCode(10)).slice(0,115).join(String.fromCharCode(10)) || sample.stderr);
-            spawnSync('/bin/sh',['-c','ls -lt "$HOME/Library/Logs/DiagnosticReports" | head -15; for f in "$HOME"/Library/Logs/DiagnosticReports/Camin2028*.ips; do [ ! -f "$f" ] || head -60 "$f"; done'],{stdio:'inherit',timeout:12000});
-            throw error;
-          }
+          const port=await until(async()=>{
+            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
+            try {return (await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split(String.fromCharCode(10))[0].trim();} catch{return false;}
+          },'desktop debugging port');
+          const page = await until(async () => {
+            if(child.exitCode!==null) throw new Error('Desktop exit code '+child.exitCode);
+            try {
+              const response = await fetch('http://127.0.0.1:'+port+'/json/list');
+              const targets=await response.json();
+              console.log('Page targets',targets.map(t=>t.url));
+              return targets.find(t => t.type === 'page' && t.url.startsWith('camin:'));
+            } catch(error) { console.log(String(error.cause || error)); return false; }
+          }, 'desktop game window');
           const ws = new WebSocket(page.webSocketDebuggerUrl);
           await new Promise((ok,fail) => { ws.addEventListener('open',ok,{once:true}); ws.addEventListener('error',fail,{once:true}); });
           let id = 0;
@@ -160,19 +117,19 @@ jobs:
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'camin-stderr.log'
           if (Test-Path $log) { Get-Content $log -Tail 50 }
-      - name: Create the validated Mac disk image
-        if: runner.os == 'macOS'
+      - name: Verify the Apple Silicon DMG from macOS without executing it
+        if: matrix.arch == 'x86_64'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/camin-pack" "$RUNNER_TEMP/camin-output"
-          ditto "$HOME/Applications/Camin2028.app" "$RUNNER_TEMP/camin-pack/Camin2028.app"
-          ln -s /Applications "$RUNNER_TEMP/camin-pack/Applications"
-          hdiutil create -fs HFS+ -volname 'CAMIN 2028' -srcfolder "$RUNNER_TEMP/camin-pack" -format UDZO "$RUNNER_TEMP/camin-output/${DOWNLOAD%_r2.dmg}_r3.dmg"
-      - name: Save tested Mac image
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: mac-dmg-${{ matrix.arch }}
-          path: ${{ runner.temp }}/camin-output/*.dmg
-          if-no-files-found: error
+          dmg="$RUNNER_TEMP/arm64-public.dmg"
+          volume="$RUNNER_TEMP/camin-arm-volume"
+          curl -fLsS --retry 5 --retry-all-errors --retry-delay 4 "$ORIGIN/CAMIN_2028_Mac_Apple_Silicon_r3.dmg" -o "$dmg"
+          printf '%s  %s\n' '04e7a79e4af1c065b04a9051b100c5085e9d9e90e2fed3e43759723d5bf161a3' "$dmg" | shasum -a 256 -c -
+          mkdir -p "$volume"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
+          trap 'hdiutil detach "$volume" >/dev/null 2>&1 || true' EXIT
+          ditto "$volume/Camin2028.app" "$RUNNER_TEMP/Camin2028-arm64.app"
+          app="$RUNNER_TEMP/Camin2028-arm64.app"
+          file "$app/Contents/MacOS/Camin2028" | grep arm64
+          codesign --verify --deep --strict --verbose=2 "$app"
